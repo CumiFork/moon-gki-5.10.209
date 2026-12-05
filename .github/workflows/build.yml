@@ -1,0 +1,77 @@
+name: Build Moon GKI 5.10.209
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison build-essential ccache curl flex git \
+            libssl-dev libelf-dev lz4 python3 python-is-python3 \
+            cpio zip unzip dwarves zstd \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+
+      - name: Download kernel source (4ea09a298bb4) & Clang r416183b
+        run: |
+          mkdir -p kernel clang
+          curl -fL "https://android.googlesource.com/kernel/common/+archive/4ea09a298bb4.tar.gz" -o kernel.tar.gz
+          tar -xzf kernel.tar.gz -C kernel
+          rm -f kernel.tar.gz
+
+          curl -fL "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/master-kernel-build-2021/clang-r416183b.tar.gz" -o clang.tar.gz
+          tar -xzf clang.tar.gz -C clang
+          rm -f clang.tar.gz
+
+      - name: Configure gki_defconfig (KMI & Vendor Module Safe)
+        working-directory: kernel
+        run: |
+          export PATH="${GITHUB_WORKSPACE}/clang/bin:$PATH"
+          make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 gki_defconfig
+          ./scripts/config --file out/.config --set-str LOCALVERSION "-android12-9"
+          ./scripts/config --file out/.config --disable LOCALVERSION_AUTO
+          ./scripts/config --file out/.config --disable TRIM_UNUSED_KSYMS
+          make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 olddefconfig
+
+      - name: Compile Kernel Image
+        working-directory: kernel
+        run: |
+          export PATH="${GITHUB_WORKSPACE}/clang/bin:$PATH"
+          make -j"$(nproc --all)" \
+            O=out \
+            ARCH=arm64 \
+            CC=clang \
+            LLVM=1 \
+            LLVM_IAS=1 \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_COMPAT=arm-linux-gnueabi- \
+            Image
+
+          ls -lh out/arch/arm64/boot/Image
+          strings out/arch/arm64/boot/Image | grep -E "Linux version 5\.10\." | head -n 3
+
+      - name: Package AnyKernel3 Zip
+        run: |
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git ak3
+          rm -rf ak3/.git ak3/README.md
+          cp AnyKernel3/anykernel.sh ak3/anykernel.sh
+          cp kernel/out/arch/arm64/boot/Image ak3/Image
+          cd ak3
+          zip -r9 "${GITHUB_WORKSPACE}/Moon-5.10.209-Vanilla-AK3.zip" ./*
+
+      - name: Upload AnyKernel3 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Moon-5.10.209-Vanilla-AK3
+          path: Moon-5.10.209-Vanilla-AK3.zip
+          retention-days: 14
