@@ -32,30 +32,42 @@ jobs:
           tar -xzf clang.tar.gz -C clang
           rm -f clang.tar.gz
 
-      - name: Configure gki_defconfig (KMI & Vendor Module Safe)
+      - name: Configure gki_defconfig (Match Stock LTO/CFI/KASAN_HW_TAGS)
         working-directory: kernel
         run: |
           export PATH="${GITHUB_WORKSPACE}/clang/bin:$PATH"
-          make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 gki_defconfig
+          MAKE_ARGS="O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_COMPAT=arm-linux-gnueabi-"
+
+          make $MAKE_ARGS gki_defconfig
           ./scripts/config --file out/.config --set-str LOCALVERSION "-android12-9"
           ./scripts/config --file out/.config --disable LOCALVERSION_AUTO
           ./scripts/config --file out/.config --disable TRIM_UNUSED_KSYMS
-          make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 olddefconfig
+          make $MAKE_ARGS olddefconfig
+
+          echo "=== VERIFY CRITICAL STOCK CONFIGS ==="
+          for cfg in \
+            CONFIG_LTO_CLANG_FULL=y \
+            CONFIG_CFI_CLANG=y \
+            CONFIG_SHADOW_CALL_STACK=y \
+            CONFIG_KASAN_HW_TAGS=y \
+            CONFIG_MODVERSIONS=y \
+            CONFIG_ANDROID_KABI_RESERVE=y; do
+            grep -qx "$cfg" out/.config || { echo "MISSING: $cfg"; exit 1; }
+          done
+
+          if grep -qx "CONFIG_KASAN_GENERIC=y" out/.config; then
+            echo "ERROR: KASAN_GENERIC aktif!"
+            exit 1
+          fi
+          echo "All critical stock configs matched!"
 
       - name: Compile Kernel Image
         working-directory: kernel
         run: |
           export PATH="${GITHUB_WORKSPACE}/clang/bin:$PATH"
-          make -j"$(nproc --all)" \
-            O=out \
-            ARCH=arm64 \
-            CC=clang \
-            LLVM=1 \
-            LLVM_IAS=1 \
-            CLANG_TRIPLE=aarch64-linux-gnu- \
-            CROSS_COMPILE=aarch64-linux-gnu- \
-            CROSS_COMPILE_COMPAT=arm-linux-gnueabi- \
-            Image
+          MAKE_ARGS="O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_COMPAT=arm-linux-gnueabi-"
+
+          make -j"$(nproc --all)" $MAKE_ARGS Image
 
           ls -lh out/arch/arm64/boot/Image
           strings out/arch/arm64/boot/Image | grep -E "Linux version 5\.10\." | head -n 3
