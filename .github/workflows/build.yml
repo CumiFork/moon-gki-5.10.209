@@ -12,6 +12,20 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Free disk space & add swap (Prevent LTO OOM)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift
+          sudo swapoff -a || true
+          AVAIL_GB=$(df -BG --output=avail / | tail -n1 | tr -dc '0-9')
+          SWAP_GB=16
+          if [ "$AVAIL_GB" -lt 28 ]; then SWAP_GB=12; fi
+          sudo fallocate -l "${SWAP_GB}G" /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          free -h
+          df -h /
+
       - name: Install build dependencies
         run: |
           sudo apt-get update
