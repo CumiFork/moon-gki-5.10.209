@@ -24,7 +24,6 @@ jobs:
           sudo mkswap /swapfile
           sudo swapon /swapfile
           free -h
-          df -h /
 
       - name: Install build dependencies
         run: |
@@ -35,7 +34,7 @@ jobs:
             cpio zip unzip dwarves zstd \
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
 
-      - name: Download kernel source (4ea09a298bb4) & Clang r416183b
+      - name: Download kernel source, Clang r416183b & KernelSU-Next v3.4.2
         run: |
           mkdir -p kernel clang
           curl -fL "https://android.googlesource.com/kernel/common/+archive/4ea09a298bb4.tar.gz" -o kernel.tar.gz
@@ -46,7 +45,11 @@ jobs:
           tar -xzf clang.tar.gz -C clang
           rm -f clang.tar.gz
 
-      - name: Configure gki_defconfig (Match Stock LTO/CFI/KASAN_HW_TAGS)
+          cd kernel
+          curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/v3.4.2/kernel/setup.sh" | bash -s v3.4.2
+          test -d KernelSU-Next/kernel
+
+      - name: Configure gki_defconfig (Match Stock + KernelSU-Next)
         working-directory: kernel
         run: |
           export PATH="${GITHUB_WORKSPACE}/clang/bin:$PATH"
@@ -56,16 +59,18 @@ jobs:
           ./scripts/config --file out/.config --set-str LOCALVERSION "-android12-9"
           ./scripts/config --file out/.config --disable LOCALVERSION_AUTO
           ./scripts/config --file out/.config --disable TRIM_UNUSED_KSYMS
+          ./scripts/config --file out/.config --enable KSU
           make $MAKE_ARGS olddefconfig
 
-          echo "=== VERIFY CRITICAL STOCK CONFIGS ==="
+          echo "=== VERIFY CRITICAL STOCK + KSU CONFIGS ==="
           for cfg in \
             CONFIG_LTO_CLANG_FULL=y \
             CONFIG_CFI_CLANG=y \
             CONFIG_SHADOW_CALL_STACK=y \
             CONFIG_KASAN_HW_TAGS=y \
             CONFIG_MODVERSIONS=y \
-            CONFIG_ANDROID_KABI_RESERVE=y; do
+            CONFIG_ANDROID_KABI_RESERVE=y \
+            CONFIG_KSU=y; do
             grep -qx "$cfg" out/.config || { echo "MISSING: $cfg"; exit 1; }
           done
 
@@ -73,7 +78,8 @@ jobs:
             echo "ERROR: KASAN_GENERIC aktif!"
             exit 1
           fi
-          echo "All critical stock configs matched!"
+          echo "=== ACTIVE KSU OPTIONS ==="
+          grep -E "CONFIG_KSU" out/.config || true
 
       - name: Compile Kernel Image
         working-directory: kernel
@@ -91,13 +97,14 @@ jobs:
           git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git ak3
           rm -rf ak3/.git ak3/README.md
           cp AnyKernel3/anykernel.sh ak3/anykernel.sh
+          sed -i 's/Vanilla/KSUN-v3.4.2/' ak3/anykernel.sh
           cp kernel/out/arch/arm64/boot/Image ak3/Image
           cd ak3
-          zip -r9 "${GITHUB_WORKSPACE}/Moon-5.10.209-Vanilla-AK3.zip" ./*
+          zip -r9 "${GITHUB_WORKSPACE}/Moon-5.10.209-KSUN-AK3.zip" ./*
 
       - name: Upload AnyKernel3 Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Moon-5.10.209-Vanilla-AK3
-          path: Moon-5.10.209-Vanilla-AK3.zip
+          name: Moon-5.10.209-KSUN-AK3
+          path: Moon-5.10.209-KSUN-AK3.zip
           retention-days: 14
