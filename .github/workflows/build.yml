@@ -47,58 +47,52 @@ jobs:
 
       - name: Fetch and apply f2fs patches from android12-5.10-lts
         run: |
-          export GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60
-          timeout 300 git clone --filter=tree:0 --no-checkout --single-branch -b android12-5.10-lts --depth=6000 https://android.googlesource.com/kernel/common aosp_ref
           mkdir -p patches
-          cd aosp_ref
+          SHAS=(
+            "85b96627f31cadf5001f752b33a3a9e7888c214b"
+            "c051dba3113d97f9221af287b8ebe162f89728bb"
+            "4d0348acdabd3e9ff245cacf87f4d5cd57899e2c"
+          )
 
-          : > /tmp/targets.txt
-          for needle in \
-            "f2fs: fix to update i_ctime in __f2fs_setxattr" \
-            "f2fs: remove unneeded check condition in __f2fs_setxattr" \
-            "f2fs: reduce expensive checkpoint trigger frequency"; do
-            SHA=$(git log --no-merges -F --grep="$needle" --format="%H %s" | grep -viE "^[0-9a-f]+ Revert " | head -n 1 | cut -d' ' -f1 || true)
-            if [ -n "$SHA" ]; then
-              echo "Found $needle -> $SHA"
-              echo "$SHA" >> /tmp/targets.txt
+          NEED_CLONE=0
+          for SHA in "${SHAS[@]}"; do
+            if curl -fsSL "https://android.googlesource.com/kernel/common/+/${SHA}%5E!/?format=TEXT" | base64 -d > "patches/${SHA}.patch" 2>/dev/null && grep -q "^diff --git a/fs/f2fs/" "patches/${SHA}.patch"; then
+              echo "Fetched via curl: $SHA"
             else
-              echo "NOT FOUND IN LAST 6000 COMMITS: $needle"
+              NEED_CLONE=1
+              break
             fi
           done
 
-          ORDERED=$(git rev-list --reverse HEAD | grep -Fxf /tmp/targets.txt || true)
-          FAILED=0
-          for SHA in $ORDERED; do
-            SUBJ=$(git show -s --format="%s" "$SHA")
-            git format-patch -1 "$SHA" --stdout > "../patches/${SHA}.patch"
-            grep -q "^diff --git a/fs/f2fs/" "../patches/${SHA}.patch" || { echo "EMPTY/NON-F2FS PATCH: $SHA"; FAILED=1; continue; }
-            echo "=== TRYING: $SHA ($SUBJ) ==="
-            cd ../kernel
-            if patch -p1 --batch --dry-run < "../patches/${SHA}.patch" >/dev/null 2>&1; then
-              patch -p1 --batch < "../patches/${SHA}.patch"
-              echo "APPLIED: $SUBJ"
-            elif patch -p1 -R --batch --dry-run < "../patches/${SHA}.patch" >/dev/null 2>&1; then
-              echo "ALREADY PRESENT IN 5.10.209 (SKIPPED): $SUBJ"
-            else
-              echo "CONFLICT APPLYING: $SUBJ"
-              patch -p1 --batch --dry-run < "../patches/${SHA}.patch" || true
-              echo "--- PATCH CONTENT ($SHA) ---"
-              cat "../patches/${SHA}.patch"
-              FAILED=1
-            fi
-            cd ../aosp_ref
-          done
-
-          if [ "$FAILED" -ne 0 ]; then
-            echo "--- STOCK 5.10.209 fs/f2fs/xattr.c (lines 740-845) ---"
-            nl -ba ../kernel/fs/f2fs/xattr.c | sed -n '740,845p' || true
-            echo "--- RECENT AOSP COMMITS ON fs/f2fs/xattr.c ---"
-            git log --no-merges --oneline -n 15 -- fs/f2fs/xattr.c || true
-            exit 1
+          if [ "$NEED_CLONE" -eq 1 ]; then
+            echo "Fallback to shallow git clone..."
+            export GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60
+            timeout 300 git clone --filter=tree:0 --no-checkout --single-branch -b android12-5.10-lts --depth=6000 https://android.googlesource.com/kernel/common aosp_ref
+            for SHA in "${SHAS[@]}"; do
+              git -C aosp_ref format-patch -1 "$SHA" --stdout > "patches/${SHA}.patch"
+            done
+            rm -rf aosp_ref
           fi
 
-          cd ..
-          rm -rf aosp_ref
+          # Buang Hunk #2 (@@ -818,4) karena 5.10.209 sudah punya newline di akhir xattr.c
+          python3 -c 'p="patches/85b96627f31cadf5001f752b33a3a9e7888c214b.patch"; s=open(p).read().split("\n@@ -818,4 ")[0]+"\n"; open(p,"w").write(s)'
+
+          cd kernel
+          for SHA in "${SHAS[@]}"; do
+            PATCH_FILE="../patches/${SHA}.patch"
+            echo "=== APPLYING: $SHA ==="
+            if patch -p1 --batch --dry-run < "$PATCH_FILE" >/dev/null 2>&1; then
+              patch -p1 --batch < "$PATCH_FILE"
+              echo "APPLIED: $SHA"
+            elif patch -p1 -R --batch --dry-run < "$PATCH_FILE" >/dev/null 2>&1; then
+              echo "ALREADY PRESENT (SKIPPED): $SHA"
+            else
+              echo "CONFLICT APPLYING: $SHA"
+              patch -p1 --batch --dry-run < "$PATCH_FILE" || true
+              cat "$PATCH_FILE"
+              exit 1
+            fi
+          done
 
       - name: Download Clang r416183b
         run: |
