@@ -51,7 +51,7 @@ jobs:
 
       - name: Fetch and apply f2fs patches from android12-5.10-lts
         run: |
-          git clone --filter=tree:0 --no-checkout --single-branch -b android12-5.10-lts --depth=5000 https://android.googlesource.com/kernel/common aosp_ref
+          git clone --filter=tree:0 --no-checkout --single-branch -b android12-5.10-lts --depth=15000 https://android.googlesource.com/kernel/common aosp_ref
           mkdir -p patches
           cd aosp_ref
 
@@ -59,10 +59,11 @@ jobs:
             "f2fs: fix to update i_ctime in __f2fs_setxattr" \
             "f2fs: remove unneeded check condition in __f2fs_setxattr" \
             "f2fs: reduce expensive checkpoint trigger frequency"; do
-            SHA=$(git log --grep="$needle" --format="%H %s" | grep -viE "^[0-9a-f]+ Revert " | head -n 1 | cut -d' ' -f1)
+            SHA=$(git log --no-merges -F --grep="$needle" --format="%H %s" -- fs/f2fs | grep -viE "^[0-9a-f]+ Revert " | head -n 1 | cut -d' ' -f1)
             if [ -n "$SHA" ]; then
               echo "Found $needle -> $SHA"
               git format-patch -1 "$SHA" --stdout > "../patches/${SHA}.patch"
+              grep -q "^diff --git" "../patches/${SHA}.patch" || { echo "EMPTY PATCH: $SHA"; exit 1; }
               cd ../kernel
               if patch -p1 --batch --dry-run < "../patches/${SHA}.patch" >/dev/null 2>&1; then
                 patch -p1 --batch < "../patches/${SHA}.patch"
@@ -140,14 +141,14 @@ jobs:
           git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git ak3
           rm -rf ak3/.git ak3/README.md
           cp AnyKernel3/anykernel.sh ak3/anykernel.sh
-          sed -i 's/Vanilla/KSUN-v3.4.2-B5/' ak3/anykernel.sh
+          sed -i 's/Vanilla/KSUN-v3.4.2-B6/' ak3/anykernel.sh
           cp kernel/out/arch/arm64/boot/Image ak3/Image
           cd ak3
-          zip -r9 "${GITHUB_WORKSPACE}/Moon-5.10.209-KSUN-B5-AK3.zip" ./*
+          zip -r9 "${GITHUB_WORKSPACE}/Moon-5.10.209-KSUN-B6-AK3.zip" ./*
 
       - name: Upload AnyKernel3 Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Moon-5.10.209-KSUN-B5-AK3
-          path: Moon-5.10.209-KSUN-B5-AK3.zip
+          name: Moon-5.10.209-KSUN-B6-AK3
+          path: Moon-5.10.209-KSUN-B6-AK3.zip
           retention-days: 14
