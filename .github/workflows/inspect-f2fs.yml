@@ -1,0 +1,17 @@
+name: Inspect f2fs commits
+
+on:
+  workflow_dispatch:
+
+jobs:
+  inspect:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Clone metadata and list f2fs commits
+        run: |
+          git clone --filter=tree:0 --no-checkout --single-branch -b android12-5.10-lts --depth=6000 https://android.googlesource.com/kernel/common aosp_ref
+          cd aosp_ref
+          echo "=== F2FS COMMITS BEFORE 4d0348acdabd ==="
+          git log --no-merges --grep="f2fs" --format="%H %ad %s" --date=short -n 80 4d0348acdabd3e9ff245cacf87f4d5cd57899e2c
+          echo "=== F2FS.H DIR_INO BEFORE 4d0348acdabd ==="
+          git show 4d0348acdabd3e9ff245cacf87f4d5cd57899e2c^:fs/f2fs/f2fs.h | grep -n -C 8 "DIR_INO" || true
