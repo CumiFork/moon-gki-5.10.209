@@ -37,7 +37,7 @@ jobs:
       - name: Download kernel source & KernelSU-Next v3.4.2
         run: |
           mkdir -p kernel
-          curl -fL "https://android.googlesource.com/kernel/common/+archive/4ea09a298bb4.tar.gz" -o kernel.tar.gz
+          curl -fSL --retry 5 --retry-delay 10 "https://android.googlesource.com/kernel/common/+archive/4ea09a298bb4.tar.gz" -o kernel.tar.gz
           tar -xzf kernel.tar.gz -C kernel
           rm -f kernel.tar.gz
 
@@ -49,14 +49,14 @@ jobs:
         run: |
           mkdir -p patches
           SHAS=(
-            "85b96627f31cadf5001f752b33a3a9e7888c214b"
-            "c051dba3113d97f9221af287b8ebe162f89728bb"
-            "4d0348acdabd3e9ff245cacf87f4d5cd57899e2c"
+            "87aceb1ce66adb913717466a775111bb718a9b45"
+            "3dc483f0e6d09e19fa7d8d6810cab124e7fd756f"
+            "6f2eeba7c3e4831883ede4df5dd98d4fe8e480ca"
           )
 
           NEED_CLONE=0
           for SHA in "${SHAS[@]}"; do
-            if curl -fsSL "https://android.googlesource.com/kernel/common/+/${SHA}%5E!/?format=TEXT" | base64 -d > "patches/${SHA}.patch" 2>/dev/null && grep -q "^diff --git a/fs/f2fs/" "patches/${SHA}.patch"; then
+            if curl -fsSL --retry 3 --retry-delay 5 "https://android.googlesource.com/kernel/common/+/${SHA}%5E!/?format=TEXT" | base64 -d > "patches/${SHA}.patch" 2>/dev/null && grep -q "^diff --git a/fs/f2fs/" "patches/${SHA}.patch"; then
               echo "Fetched via curl: $SHA"
             else
               NEED_CLONE=1
@@ -73,9 +73,6 @@ jobs:
             done
             rm -rf aosp_ref
           fi
-
-          # Buang Hunk #2 (@@ -818,4) karena 5.10.209 sudah punya newline di akhir xattr.c
-          python3 -c 'p="patches/85b96627f31cadf5001f752b33a3a9e7888c214b.patch"; s=open(p).read().split("\n@@ -818,4 ")[0]+"\n"; open(p,"w").write(s)'
 
           cd kernel
           for SHA in "${SHAS[@]}"; do
@@ -159,6 +156,9 @@ jobs:
           export KBUILD_BUILD_HOST="pangu-build-component-system-463599-btz6c-2g1xc-4wkr0"
           MAKE_ARGS="O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_COMPAT=arm-linux-gnueabi-"
 
+          # Uji kompilasi f2fs lebih dulu agar gagal cepat bila ada error header
+          make -j"$(nproc --all)" $MAKE_ARGS prepare
+          make -j"$(nproc --all)" $MAKE_ARGS fs/f2fs/xattr.o fs/f2fs/file.o
           make -j"$(nproc --all)" $MAKE_ARGS Image
 
           ls -lh out/arch/arm64/boot/Image
