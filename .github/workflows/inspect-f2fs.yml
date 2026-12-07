@@ -7,11 +7,13 @@ jobs:
   inspect:
     runs-on: ubuntu-22.04
     steps:
-      - name: Clone metadata and list f2fs commits
+      - name: Inspect XATTR_DIR_INO origin
         run: |
           git clone --filter=tree:0 --no-checkout --single-branch -b android12-5.10-lts --depth=6000 https://android.googlesource.com/kernel/common aosp_ref
           cd aosp_ref
-          echo "=== F2FS COMMITS BEFORE 4d0348acdabd ==="
-          git log --no-merges --grep="f2fs" --format="%H %ad %s" --date=short -n 80 4d0348acdabd3e9ff245cacf87f4d5cd57899e2c
-          echo "=== F2FS.H DIR_INO BEFORE 4d0348acdabd ==="
-          git show 4d0348acdabd3e9ff245cacf87f4d5cd57899e2c^:fs/f2fs/f2fs.h | grep -n -C 8 "DIR_INO" || true
+          echo "=== SHOW 6f2eeba7c3e4 ==="
+          git show --stat 6f2eeba7c3e4831883ede4df5dd98d4fe8e480ca
+          echo "=== CHECK XATTR_DIR_INO IN 6f2eeba7c3e4 ==="
+          git show 6f2eeba7c3e4831883ede4df5dd98d4fe8e480ca | grep -n -C 3 "XATTR_DIR_INO" || true
+          echo "=== GREP REVERT / CHECKPOINT / XATTR IN LOG ==="
+          git log --no-merges --grep="reduce expensive checkpoint" --grep="XATTR_DIR_INO" --grep="Revert.*f2fs" --format="%H %ad %s" --date=short
