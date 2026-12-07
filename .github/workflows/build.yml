@@ -51,7 +51,8 @@ jobs:
 
       - name: Fetch and apply f2fs patches from android12-5.10-lts
         run: |
-          git clone --filter=tree:0 --no-checkout --single-branch -b android12-5.10-lts --depth=15000 https://android.googlesource.com/kernel/common aosp_ref
+          export GIT_HTTP_LOW_SPEED_LIMIT=1000 GIT_HTTP_LOW_SPEED_TIME=60
+          timeout 300 git clone --filter=tree:0 --no-checkout --single-branch -b android12-5.10-lts --depth=6000 https://android.googlesource.com/kernel/common aosp_ref
           mkdir -p patches
           cd aosp_ref
 
@@ -59,11 +60,11 @@ jobs:
             "f2fs: fix to update i_ctime in __f2fs_setxattr" \
             "f2fs: remove unneeded check condition in __f2fs_setxattr" \
             "f2fs: reduce expensive checkpoint trigger frequency"; do
-            SHA=$(git log --no-merges -F --grep="$needle" --format="%H %s" -- fs/f2fs | grep -viE "^[0-9a-f]+ Revert " | head -n 1 | cut -d' ' -f1)
+            SHA=$(git log --no-merges -F --grep="$needle" --format="%H %s" | grep -viE "^[0-9a-f]+ Revert " | head -n 1 | cut -d' ' -f1)
             if [ -n "$SHA" ]; then
               echo "Found $needle -> $SHA"
               git format-patch -1 "$SHA" --stdout > "../patches/${SHA}.patch"
-              grep -q "^diff --git" "../patches/${SHA}.patch" || { echo "EMPTY PATCH: $SHA"; exit 1; }
+              grep -q "^diff --git a/fs/f2fs/" "../patches/${SHA}.patch" || { echo "EMPTY PATCH: $SHA"; exit 1; }
               cd ../kernel
               if patch -p1 --batch --dry-run < "../patches/${SHA}.patch" >/dev/null 2>&1; then
                 patch -p1 --batch < "../patches/${SHA}.patch"
