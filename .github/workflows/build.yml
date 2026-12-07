@@ -97,9 +97,19 @@ jobs:
       - name: Download Clang r416183b
         run: |
           mkdir -p clang
-          curl -fL "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/master-kernel-build-2021/clang-r416183b.tar.gz" -o clang.tar.gz
-          tar -xzf clang.tar.gz -C clang
-          rm -f clang.tar.gz
+          URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/master-kernel-build-2021/clang-r416183b.tar.gz"
+          if curl -fSL --retry 5 --retry-delay 15 --retry-all-errors "$URL" -o clang.tar.gz; then
+            tar -xzf clang.tar.gz -C clang
+            rm -f clang.tar.gz
+          else
+            echo "curl failed, fallback to git sparse-checkout..."
+            rm -f clang.tar.gz
+            git clone --depth=1 --single-branch -b master-kernel-build-2021 --filter=blob:none --sparse https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 clang_repo
+            git -C clang_repo sparse-checkout set clang-r416183b
+            mv clang_repo/clang-r416183b/* clang/
+            rm -rf clang_repo
+          fi
+          test -x clang/bin/clang
 
       - name: Configure gki_defconfig (Stock + KSUN + BBR)
         working-directory: kernel
