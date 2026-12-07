@@ -74,6 +74,9 @@ jobs:
             rm -rf aosp_ref
           fi
 
+          if grep -q "for trasactions dir ino list" kernel/fs/f2fs/f2fs.h; then
+            sed -i 's/for transactions dir ino list/for trasactions dir ino list/' patches/6f2eeba7c3e4831883ede4df5dd98d4fe8e480ca.patch
+          fi
           cd kernel
           for SHA in "${SHAS[@]}"; do
             PATCH_FILE="../patches/${SHA}.patch"
