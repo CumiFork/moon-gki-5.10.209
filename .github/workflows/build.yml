@@ -34,16 +34,12 @@ jobs:
             cpio zip unzip dwarves zstd \
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
 
-      - name: Download kernel source, Clang r416183b & KernelSU-Next v3.4.2
+      - name: Download kernel source & KernelSU-Next v3.4.2
         run: |
-          mkdir -p kernel clang
+          mkdir -p kernel
           curl -fL "https://android.googlesource.com/kernel/common/+archive/4ea09a298bb4.tar.gz" -o kernel.tar.gz
           tar -xzf kernel.tar.gz -C kernel
           rm -f kernel.tar.gz
-
-          curl -fL "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/master-kernel-build-2021/clang-r416183b.tar.gz" -o clang.tar.gz
-          tar -xzf clang.tar.gz -C clang
-          rm -f clang.tar.gz
 
           cd kernel
           curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/v3.4.2/kernel/setup.sh" | bash -s v3.4.2
@@ -56,33 +52,60 @@ jobs:
           mkdir -p patches
           cd aosp_ref
 
+          : > /tmp/targets.txt
           for needle in \
             "f2fs: fix to update i_ctime in __f2fs_setxattr" \
             "f2fs: remove unneeded check condition in __f2fs_setxattr" \
             "f2fs: reduce expensive checkpoint trigger frequency"; do
-            SHA=$(git log --no-merges -F --grep="$needle" --format="%H %s" | grep -viE "^[0-9a-f]+ Revert " | head -n 1 | cut -d' ' -f1)
+            SHA=$(git log --no-merges -F --grep="$needle" --format="%H %s" | grep -viE "^[0-9a-f]+ Revert " | head -n 1 | cut -d' ' -f1 || true)
             if [ -n "$SHA" ]; then
               echo "Found $needle -> $SHA"
-              git format-patch -1 "$SHA" --stdout > "../patches/${SHA}.patch"
-              grep -q "^diff --git a/fs/f2fs/" "../patches/${SHA}.patch" || { echo "EMPTY PATCH: $SHA"; exit 1; }
-              cd ../kernel
-              if patch -p1 --batch --dry-run < "../patches/${SHA}.patch" >/dev/null 2>&1; then
-                patch -p1 --batch < "../patches/${SHA}.patch"
-                echo "APPLIED: $needle"
-              elif patch -p1 -R --batch --dry-run < "../patches/${SHA}.patch" >/dev/null 2>&1; then
-                echo "ALREADY PRESENT IN 5.10.209 (SKIPPED): $needle"
-              else
-                echo "CONFLICT APPLYING: $needle"
-                patch -p1 --batch --dry-run < "../patches/${SHA}.patch" || true
-                exit 1
-              fi
-              cd ../aosp_ref
+              echo "$SHA" >> /tmp/targets.txt
             else
-              echo "NOT FOUND IN LAST 5000 COMMITS: $needle"
+              echo "NOT FOUND IN LAST 6000 COMMITS: $needle"
             fi
           done
+
+          ORDERED=$(git rev-list --reverse HEAD | grep -Fxf /tmp/targets.txt || true)
+          FAILED=0
+          for SHA in $ORDERED; do
+            SUBJ=$(git show -s --format="%s" "$SHA")
+            git format-patch -1 "$SHA" --stdout > "../patches/${SHA}.patch"
+            grep -q "^diff --git a/fs/f2fs/" "../patches/${SHA}.patch" || { echo "EMPTY/NON-F2FS PATCH: $SHA"; FAILED=1; continue; }
+            echo "=== TRYING: $SHA ($SUBJ) ==="
+            cd ../kernel
+            if patch -p1 --batch --dry-run < "../patches/${SHA}.patch" >/dev/null 2>&1; then
+              patch -p1 --batch < "../patches/${SHA}.patch"
+              echo "APPLIED: $SUBJ"
+            elif patch -p1 -R --batch --dry-run < "../patches/${SHA}.patch" >/dev/null 2>&1; then
+              echo "ALREADY PRESENT IN 5.10.209 (SKIPPED): $SUBJ"
+            else
+              echo "CONFLICT APPLYING: $SUBJ"
+              patch -p1 --batch --dry-run < "../patches/${SHA}.patch" || true
+              echo "--- PATCH CONTENT ($SHA) ---"
+              cat "../patches/${SHA}.patch"
+              FAILED=1
+            fi
+            cd ../aosp_ref
+          done
+
+          if [ "$FAILED" -ne 0 ]; then
+            echo "--- STOCK 5.10.209 fs/f2fs/xattr.c (lines 740-845) ---"
+            nl -ba ../kernel/fs/f2fs/xattr.c | sed -n '740,845p' || true
+            echo "--- RECENT AOSP COMMITS ON fs/f2fs/xattr.c ---"
+            git log --no-merges --oneline -n 15 -- fs/f2fs/xattr.c || true
+            exit 1
+          fi
+
           cd ..
           rm -rf aosp_ref
+
+      - name: Download Clang r416183b
+        run: |
+          mkdir -p clang
+          curl -fL "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/master-kernel-build-2021/clang-r416183b.tar.gz" -o clang.tar.gz
+          tar -xzf clang.tar.gz -C clang
+          rm -f clang.tar.gz
 
       - name: Configure gki_defconfig (Stock + KSUN + BBR)
         working-directory: kernel
