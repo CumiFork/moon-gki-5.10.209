@@ -49,7 +49,40 @@ jobs:
           curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/v3.4.2/kernel/setup.sh" | bash -s v3.4.2
           test -d KernelSU-Next/kernel
 
-      - name: Configure gki_defconfig (Match Stock + KernelSU-Next)
+      - name: Fetch and apply f2fs patches from android12-5.10-lts
+        run: |
+          git clone --filter=tree:0 --no-checkout --single-branch -b android12-5.10-lts --depth=5000 https://android.googlesource.com/kernel/common aosp_ref
+          mkdir -p patches
+          cd aosp_ref
+
+          for needle in \
+            "f2fs: fix to update i_ctime in __f2fs_setxattr" \
+            "f2fs: remove unneeded check condition in __f2fs_setxattr" \
+            "f2fs: reduce expensive checkpoint trigger frequency"; do
+            SHA=$(git log --grep="$needle" --format="%H %s" | grep -viE "^[0-9a-f]+ Revert " | head -n 1 | cut -d' ' -f1)
+            if [ -n "$SHA" ]; then
+              echo "Found $needle -> $SHA"
+              git format-patch -1 "$SHA" --stdout > "../patches/${SHA}.patch"
+              cd ../kernel
+              if patch -p1 --batch --dry-run < "../patches/${SHA}.patch" >/dev/null 2>&1; then
+                patch -p1 --batch < "../patches/${SHA}.patch"
+                echo "APPLIED: $needle"
+              elif patch -p1 -R --batch --dry-run < "../patches/${SHA}.patch" >/dev/null 2>&1; then
+                echo "ALREADY PRESENT IN 5.10.209 (SKIPPED): $needle"
+              else
+                echo "CONFLICT APPLYING: $needle"
+                patch -p1 --batch --dry-run < "../patches/${SHA}.patch" || true
+                exit 1
+              fi
+              cd ../aosp_ref
+            else
+              echo "NOT FOUND IN LAST 5000 COMMITS: $needle"
+            fi
+          done
+          cd ..
+          rm -rf aosp_ref
+
+      - name: Configure gki_defconfig (Stock + KSUN + BBR)
         working-directory: kernel
         run: |
           export PATH="${GITHUB_WORKSPACE}/clang/bin:$PATH"
@@ -60,9 +93,16 @@ jobs:
           ./scripts/config --file out/.config --disable LOCALVERSION_AUTO
           ./scripts/config --file out/.config --disable TRIM_UNUSED_KSYMS
           ./scripts/config --file out/.config --enable KSU
+          ./scripts/config --file out/.config --enable TCP_CONG_ADVANCED
+          ./scripts/config --file out/.config --enable TCP_CONG_BBR
+          ./scripts/config --file out/.config --enable NET_SCH_FQ
+          ./scripts/config --file out/.config --disable DEFAULT_CUBIC
+          ./scripts/config --file out/.config --disable DEFAULT_RENO
+          ./scripts/config --file out/.config --enable DEFAULT_BBR
+          ./scripts/config --file out/.config --set-str DEFAULT_TCP_CONG "bbr"
           make $MAKE_ARGS olddefconfig
 
-          echo "=== VERIFY CRITICAL STOCK + KSU CONFIGS ==="
+          echo "=== VERIFY CRITICAL STOCK + KSU + BBR CONFIGS ==="
           for cfg in \
             CONFIG_LTO_CLANG_FULL=y \
             CONFIG_CFI_CLANG=y \
@@ -70,21 +110,24 @@ jobs:
             CONFIG_KASAN_HW_TAGS=y \
             CONFIG_MODVERSIONS=y \
             CONFIG_ANDROID_KABI_RESERVE=y \
-            CONFIG_KSU=y; do
+            CONFIG_KSU=y \
+            CONFIG_TCP_CONG_BBR=y \
+            CONFIG_NET_SCH_FQ=y; do
             grep -qx "$cfg" out/.config || { echo "MISSING: $cfg"; exit 1; }
           done
+          grep -qx 'CONFIG_DEFAULT_TCP_CONG="bbr"' out/.config || { echo "MISSING: DEFAULT_TCP_CONG=bbr"; exit 1; }
 
           if grep -qx "CONFIG_KASAN_GENERIC=y" out/.config; then
             echo "ERROR: KASAN_GENERIC aktif!"
             exit 1
           fi
-          echo "=== ACTIVE KSU OPTIONS ==="
-          grep -E "CONFIG_KSU" out/.config || true
 
       - name: Compile Kernel Image
         working-directory: kernel
         run: |
           export PATH="${GITHUB_WORKSPACE}/clang/bin:$PATH"
+          export KBUILD_BUILD_USER="builder"
+          export KBUILD_BUILD_HOST="pangu-build-component-system-463599-btz6c-2g1xc-4wkr0"
           MAKE_ARGS="O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_COMPAT=arm-linux-gnueabi-"
 
           make -j"$(nproc --all)" $MAKE_ARGS Image
@@ -97,14 +140,14 @@ jobs:
           git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git ak3
           rm -rf ak3/.git ak3/README.md
           cp AnyKernel3/anykernel.sh ak3/anykernel.sh
-          sed -i 's/Vanilla/KSUN-v3.4.2/' ak3/anykernel.sh
+          sed -i 's/Vanilla/KSUN-v3.4.2-B5/' ak3/anykernel.sh
           cp kernel/out/arch/arm64/boot/Image ak3/Image
           cd ak3
-          zip -r9 "${GITHUB_WORKSPACE}/Moon-5.10.209-KSUN-AK3.zip" ./*
+          zip -r9 "${GITHUB_WORKSPACE}/Moon-5.10.209-KSUN-B5-AK3.zip" ./*
 
       - name: Upload AnyKernel3 Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Moon-5.10.209-KSUN-AK3
-          path: Moon-5.10.209-KSUN-AK3.zip
+          name: Moon-5.10.209-KSUN-B5-AK3
+          path: Moon-5.10.209-KSUN-B5-AK3.zip
           retention-days: 14
