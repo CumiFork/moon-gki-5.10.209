@@ -1,4 +1,4 @@
-name: Build Moon GKI 5.10.209
+name: Build Moon GKI 5.10.209 (B7 Safe Tweaks)
 
 on:
   push:
@@ -43,7 +43,7 @@ jobs:
 
           cd kernel
           curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/v3.4.2/kernel/setup.sh" | bash -s v3.4.2
-          test -d KernelSU-Next/kernel
+          test -d KernelSU-Next/kernel/susfs
 
       - name: Fetch and apply f2fs patches from android12-5.10-lts
         run: |
@@ -111,17 +111,27 @@ jobs:
           fi
           test -x clang/bin/clang
 
-      - name: Configure gki_defconfig (Stock + KSUN + BBR)
+      - name: Configure gki_defconfig (Stock + KSUN + BBR + Safe Tweaks)
         working-directory: kernel
         run: |
           export PATH="${GITHUB_WORKSPACE}/clang/bin:$PATH"
           MAKE_ARGS="O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_COMPAT=arm-linux-gnueabi-"
+
+          # Hilangkan akhiran '+' akibat direktori kernel berada di dalam repo git induk
+          touch .scmversion
+          sed -i 's/echo "+"/true/g; s/echo -n "+"/true/g; s/res="${res}+"/res="${res}"/g' scripts/setlocalversion
 
           make $MAKE_ARGS gki_defconfig
           ./scripts/config --file out/.config --set-str LOCALVERSION "-android12-9"
           ./scripts/config --file out/.config --disable LOCALVERSION_AUTO
           ./scripts/config --file out/.config --disable TRIM_UNUSED_KSYMS
           ./scripts/config --file out/.config --enable KSU
+          ./scripts/config --file out/.config --enable KALLSYMS_ALL
+
+          # Safe non-KABI performance & network tweaks
+          ./scripts/config --file out/.config --disable WQ_POWER_EFFICIENT_DEFAULT
+          ./scripts/config --file out/.config --enable MQ_IOSCHED_DEADLINE
+          ./scripts/config --file out/.config --enable MQ_IOSCHED_KYBER
           ./scripts/config --file out/.config --enable TCP_CONG_ADVANCED
           ./scripts/config --file out/.config --enable TCP_CONG_BBR
           ./scripts/config --file out/.config --enable NET_SCH_FQ
@@ -131,27 +141,33 @@ jobs:
           ./scripts/config --file out/.config --set-str DEFAULT_TCP_CONG "bbr"
           make $MAKE_ARGS olddefconfig
 
-          echo "=== VERIFY CRITICAL STOCK + KSU + BBR CONFIGS ==="
+          echo "=== VERIFY CRITICAL CONFIGS ==="
           for cfg in \
             CONFIG_LTO_CLANG_FULL=y \
             CONFIG_CFI_CLANG=y \
             CONFIG_SHADOW_CALL_STACK=y \
             CONFIG_KASAN_HW_TAGS=y \
             CONFIG_MODVERSIONS=y \
+            CONFIG_KALLSYMS_ALL=y \
             CONFIG_ANDROID_KABI_RESERVE=y \
             CONFIG_KSU=y \
+            CONFIG_MQ_IOSCHED_DEADLINE=y \
+            CONFIG_MQ_IOSCHED_KYBER=y \
             CONFIG_TCP_CONG_BBR=y \
             CONFIG_NET_SCH_FQ=y; do
             grep -qx "$cfg" out/.config || { echo "MISSING: $cfg"; exit 1; }
           done
           grep -qx 'CONFIG_DEFAULT_TCP_CONG="bbr"' out/.config || { echo "MISSING: DEFAULT_TCP_CONG=bbr"; exit 1; }
-
+          if grep -qx "CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y" out/.config; then
+            echo "ERROR: WQ_POWER_EFFICIENT_DEFAULT masih aktif!"
+            exit 1
+          fi
           if grep -qx "CONFIG_KASAN_GENERIC=y" out/.config; then
             echo "ERROR: KASAN_GENERIC aktif!"
             exit 1
           fi
 
-      - name: Compile Kernel Image
+      - name: Compile Kernel Image & susfs_guard_lkm.ko
         working-directory: kernel
         run: |
           export PATH="${GITHUB_WORKSPACE}/clang/bin:$PATH"
@@ -159,27 +175,49 @@ jobs:
           export KBUILD_BUILD_HOST="pangu-build-component-system-463599-btz6c-2g1xc-4wkr0"
           MAKE_ARGS="O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_COMPAT=arm-linux-gnueabi-"
 
-          # Uji kompilasi f2fs lebih dulu agar gagal cepat bila ada error header
           make -j"$(nproc --all)" $MAKE_ARGS prepare
+          KREL=$(cat out/include/config/kernel.release)
+          echo "KERNELRELEASE=$KREL"
+          if echo "$KREL" | grep -q "+"; then
+            echo "ERROR: Akhiran + masih muncul di kernel.release ($KREL)!"
+            exit 1
+          fi
+
           make -j"$(nproc --all)" $MAKE_ARGS fs/f2fs/xattr.o fs/f2fs/file.o
           make -j"$(nproc --all)" $MAKE_ARGS Image
 
           ls -lh out/arch/arm64/boot/Image
-          strings out/arch/arm64/boot/Image | grep -E "Linux version 5\.10\." | head -n 3
+          strings out/arch/arm64/boot/Image | grep -E "Linux version 5\.10\." | tee /tmp/kver.txt
+          if grep -qE "\+|runner" /tmp/kver.txt; then
+            echo "ERROR: String Image masih mengandung '+' atau 'runner'!"
+            exit 1
+          fi
+
+          echo "=== BUILD SUSFS GUARD LKM ==="
+          [ -f out/Module.symvers ] || cp out/vmlinux.symvers out/Module.symvers 2>/dev/null || true
+          make -j"$(nproc --all)" $MAKE_ARGS \
+            M="${GITHUB_WORKSPACE}/kernel/KernelSU-Next/kernel/susfs" \
+            KBUILD_MODPOST_WARN=1 \
+            modules
+          cp KernelSU-Next/kernel/susfs/susfs_guard_lkm.ko "${GITHUB_WORKSPACE}/android12-5.10_susfs_guard_lkm.ko"
+          llvm-strip -d "${GITHUB_WORKSPACE}/android12-5.10_susfs_guard_lkm.ko"
+          ls -lh "${GITHUB_WORKSPACE}/android12-5.10_susfs_guard_lkm.ko"
 
       - name: Package AnyKernel3 Zip
         run: |
           git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git ak3
           rm -rf ak3/.git ak3/README.md
           cp AnyKernel3/anykernel.sh ak3/anykernel.sh
-          sed -i 's/Vanilla/KSUN-v3.4.2-B6/' ak3/anykernel.sh
+          sed -i 's/Vanilla/KSUN-v3.4.2-B7/' ak3/anykernel.sh
           cp kernel/out/arch/arm64/boot/Image ak3/Image
           cd ak3
-          zip -r9 "${GITHUB_WORKSPACE}/Moon-5.10.209-KSUN-B6-AK3.zip" ./*
+          zip -r9 "${GITHUB_WORKSPACE}/Moon-5.10.209-KSUN-B7-AK3.zip" ./*
 
-      - name: Upload AnyKernel3 Artifact
+      - name: Upload AnyKernel3 & SUSFS LKM Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Moon-5.10.209-KSUN-B6-AK3
-          path: Moon-5.10.209-KSUN-B6-AK3.zip
+          name: Moon-5.10.209-KSUN-B7-AK3
+          path: |
+            Moon-5.10.209-KSUN-B7-AK3.zip
+            android12-5.10_susfs_guard_lkm.ko
           retention-days: 14
