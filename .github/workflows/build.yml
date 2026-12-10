@@ -1,4 +1,4 @@
-name: Build Moon GKI 5.10.209 (B7 Safe Tweaks)
+name: Build Moon GKI 5.10.209 (B8 Safe Tweaks)
 
 on:
   push:
@@ -44,6 +44,7 @@ jobs:
           cd kernel
           curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/v3.4.2/kernel/setup.sh" | bash -s v3.4.2
           test -d KernelSU-Next/kernel/susfs
+          grep -q "susfs_guard_lkm.o" KernelSU-Next/kernel/susfs/Makefile
 
       - name: Fetch and apply f2fs patches from android12-5.10-lts
         run: |
@@ -111,7 +112,7 @@ jobs:
           fi
           test -x clang/bin/clang
 
-      - name: Configure gki_defconfig (Stock + KSUN + BBR + Safe Tweaks)
+      - name: Configure gki_defconfig (Stock + KSUN + BBR + CAKE + Safe Tweaks)
         working-directory: kernel
         run: |
           export PATH="${GITHUB_WORKSPACE}/clang/bin:$PATH"
@@ -135,6 +136,13 @@ jobs:
           ./scripts/config --file out/.config --enable TCP_CONG_ADVANCED
           ./scripts/config --file out/.config --enable TCP_CONG_BBR
           ./scripts/config --file out/.config --enable NET_SCH_FQ
+          ./scripts/config --file out/.config --enable NET_SCH_CAKE
+          ./scripts/config --file out/.config --enable NET_SCH_DEFAULT
+          ./scripts/config --file out/.config --disable DEFAULT_PFIFO_FAST
+          ./scripts/config --file out/.config --enable DEFAULT_FQ
+          ./scripts/config --file out/.config --set-str DEFAULT_NET_SCH "fq"
+          ./scripts/config --file out/.config --enable CRYPTO_LZ4
+          ./scripts/config --file out/.config --enable CRYPTO_LZ4HC
           ./scripts/config --file out/.config --disable DEFAULT_CUBIC
           ./scripts/config --file out/.config --disable DEFAULT_RENO
           ./scripts/config --file out/.config --enable DEFAULT_BBR
@@ -150,14 +158,27 @@ jobs:
             CONFIG_MODVERSIONS=y \
             CONFIG_KALLSYMS_ALL=y \
             CONFIG_ANDROID_KABI_RESERVE=y \
+            CONFIG_PREEMPT=y \
+            CONFIG_HZ=250 \
             CONFIG_KSU=y \
             CONFIG_MQ_IOSCHED_DEADLINE=y \
             CONFIG_MQ_IOSCHED_KYBER=y \
             CONFIG_TCP_CONG_BBR=y \
-            CONFIG_NET_SCH_FQ=y; do
+            CONFIG_NET_SCH_FQ=y \
+            CONFIG_NET_SCH_CAKE=y \
+            CONFIG_NET_SCH_DEFAULT=y \
+            CONFIG_DEFAULT_FQ=y \
+            CONFIG_CRYPTO_LZ4=y \
+            CONFIG_CRYPTO_LZ4HC=y; do
             grep -qx "$cfg" out/.config || { echo "MISSING: $cfg"; exit 1; }
           done
+          grep -qx 'CONFIG_LOCALVERSION="-android12-9"' out/.config || { echo "MISSING: LOCALVERSION=-android12-9"; exit 1; }
           grep -qx 'CONFIG_DEFAULT_TCP_CONG="bbr"' out/.config || { echo "MISSING: DEFAULT_TCP_CONG=bbr"; exit 1; }
+          grep -qx 'CONFIG_DEFAULT_NET_SCH="fq"' out/.config || { echo "MISSING: DEFAULT_NET_SCH=fq"; exit 1; }
+          if grep -qx "CONFIG_TRIM_UNUSED_KSYMS=y" out/.config; then
+            echo "ERROR: TRIM_UNUSED_KSYMS masih aktif!"
+            exit 1
+          fi
           if grep -qx "CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y" out/.config; then
             echo "ERROR: WQ_POWER_EFFICIENT_DEFAULT masih aktif!"
             exit 1
@@ -210,16 +231,17 @@ jobs:
           git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git ak3
           rm -rf ak3/.git ak3/README.md
           cp AnyKernel3/anykernel.sh ak3/anykernel.sh
-          sed -i 's/Vanilla/KSUN-v3.4.2-B7/' ak3/anykernel.sh
+          sed -i 's/Vanilla/KSUN-v3.4.2-B8/' ak3/anykernel.sh
+          grep -q "KSUN-v3.4.2-B8" ak3/anykernel.sh
           cp kernel/out/arch/arm64/boot/Image ak3/Image
           cd ak3
-          zip -r9 "${GITHUB_WORKSPACE}/Moon-5.10.209-KSUN-B7-AK3.zip" ./*
+          zip -r9 "${GITHUB_WORKSPACE}/Moon-5.10.209-KSUN-B8-AK3.zip" ./*
 
       - name: Upload AnyKernel3 & SUSFS LKM Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Moon-5.10.209-KSUN-B7-AK3
+          name: Moon-5.10.209-KSUN-B8-AK3
           path: |
-            Moon-5.10.209-KSUN-B7-AK3.zip
+            Moon-5.10.209-KSUN-B8-AK3.zip
             android12-5.10_susfs_guard_lkm.ko
           retention-days: 14
